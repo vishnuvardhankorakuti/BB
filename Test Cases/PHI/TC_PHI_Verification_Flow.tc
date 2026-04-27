@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TestCaseEntity>
+   <description>Login using existing Okta login test case, open Members, select a Member ID, open PHI Verification popup, search member, view all, verify next/previous navigation, select a random record and submit PHI Verification.</description>
+   <name>TC_PHI_Verification_Flow</name>
+   <tag>GenAI</tag>
+   <comment></comment>
+   <origin>STUDIOASSIST</origin>
+   <recordOption>OTHER</recordOption>
+   <testCaseGuid>f4012880-6fc5-4314-bc02-92ebc5d329b4</testCaseGuid>
+   <variable>
+      <defaultValue>'John'</defaultValue>
+      <description>Text to search in PHI popup (Member name / ID / etc.)</description>
+      <id>465dac65-3f8a-4659-84c6-f5354cbd9c8e</id>
+      <masked>false</masked>
+      <name>searchText</name>
+   </variable>
+</TestCaseEntity>

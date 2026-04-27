@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<TestCaseEntity>
+   <description>Login, open Cases view, click a random case from grid, verify case id matches on details, and validate required details are populated.</description>
+   <name>TC_Cases_OpenRandomCaseAndValidateDetails</name>
+   <tag>GenAI</tag>
+   <comment></comment>
+   <origin>STUDIOASSIST</origin>
+   <recordOption>OTHER</recordOption>
+   <testCaseGuid>3127a5d6-0a07-4bd9-b864-154395588ea6</testCaseGuid>
+</TestCaseEntity>
