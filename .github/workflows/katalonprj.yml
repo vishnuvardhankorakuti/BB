@@ -1,1 +1,620 @@
 
+name: Katalon CI Pipeline
+ 
+on:
+  repository_dispatch:
+    types:
+      - d365-bb-dev-to-d365-bb-test-imported
+ 
+  workflow_dispatch:
+    inputs:
+      browser:
+        description: Browser type for the Katalon run
+        required: true
+        default: Chrome (headless)
+        type: choice
+        options:
+          - Chrome (headless)
+          - Chrome
+          - Firefox (headless)
+          - Firefox
+          - Edge Chromium
+      execution_profile:
+        description: Katalon execution profile
+        required: true
+        default: qa
+      test_suite_path:
+        description: Katalon test suite path
+        required: true
+        default: Test Suites/Smoke/PHI_Validation_WF
+      kre_version:
+        description: Optional KRE version override
+        required: false
+        default: ""
+      project_path:
+        description: Optional Katalon project file path override
+        required: false
+        default: BestBenefits_2.0/BestBenefits_2.0.prj
+      runner_labels:
+        description: Optional JSON array of runner labels, for example ["windows-latest"] or ["self-hosted","Windows","BB-Katalon"]
+        required: false
+        default: '["windows-latest"]'
+      connectivity_check:
+        description: Run a quick Okta and D365 connectivity check before Katalon starts
+        required: false
+        default: true
+        type: boolean
+      connectivity_hosts:
+        description: Optional comma-separated HTTPS hosts to check
+        required: false
+        default: ""
+      fail_on_connectivity_check:
+        description: Fail the workflow before Katalon starts when required hosts are unreachable
+        required: false
+        default: false
+        type: boolean
+      cache_kre:
+        description: Restore and save the downloaded Katalon Runtime Engine directory
+        required: false
+        default: true
+        type: boolean
+      katalon_timeout_minutes:
+        description: Max minutes to allow the Katalon execution step before collecting diagnostics
+        required: false
+        default: "90"
+      additional_args:
+        description: Optional extra KRE arguments
+        required: false
+        default: ""
+ 
+  push:
+    branches:
+      - temp-main
+ 
+permissions:
+  contents: read
+ 
+jobs:
+  katalon-test:
+    name: Execute Katalon Tests
+    runs-on: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.runner_labels || vars.KATALON_RUNNER_LABELS || '["windows-latest"]') }}
+    timeout-minutes: 120
+    env:
+      # Repository variables you can define for push-triggered runs:
+      # KATALON_RUNNER_LABELS, KRE_VERSION, KATALON_BROWSER,
+      # KATALON_EXECUTION_PROFILE, KATALON_TEST_SUITE_PATH,
+      # KATALON_PROJECT_PATH, KATALON_ADDITIONAL_ARGS,
+      # KATALON_CONNECTIVITY_CHECK, KATALON_CONNECTIVITY_HOSTS,
+      # KATALON_FAIL_ON_CONNECTIVITY_CHECK, KATALON_CACHE_KRE,
+      # KATALON_TIMEOUT_MINUTES, SMTP_SECURE
+      KRE_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.kre_version || vars.KRE_VERSION || '11.1.1' }}
+      KATALON_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.browser || vars.KATALON_BROWSER || 'Chrome (headless)' }}
+      KATALON_EXECUTION_PROFILE: ${{ github.event_name == 'workflow_dispatch' && inputs.execution_profile || vars.KATALON_EXECUTION_PROFILE || 'qa' }}
+      KATALON_TEST_SUITE_PATH: ${{ github.event_name == 'workflow_dispatch' && inputs.test_suite_path || vars.KATALON_TEST_SUITE_PATH || 'Test Suites/Smoke/PHI_Validation_WF' }}
+      KATALON_PROJECT_PATH: ${{ github.event_name == 'workflow_dispatch' && inputs.project_path || vars.KATALON_PROJECT_PATH || 'BestBenefits_2.0/BestBenefits_2.0.prj' }}
+      KATALON_CONNECTIVITY_CHECK: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.connectivity_check) || vars.KATALON_CONNECTIVITY_CHECK || 'true' }}
+      KATALON_CONNECTIVITY_HOSTS: ${{ github.event_name == 'workflow_dispatch' && inputs.connectivity_hosts || vars.KATALON_CONNECTIVITY_HOSTS || 'https://centaurihs.okta.com/,https://centauribbdev.crm.dynamics.com' }}
+      KATALON_FAIL_ON_CONNECTIVITY_CHECK: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.fail_on_connectivity_check) || vars.KATALON_FAIL_ON_CONNECTIVITY_CHECK || 'false' }}
+      KATALON_CACHE_KRE: ${{ github.event_name == 'workflow_dispatch' && format('{0}', inputs.cache_kre) || vars.KATALON_CACHE_KRE || 'true' }}
+      KATALON_TIMEOUT_MINUTES: ${{ github.event_name == 'workflow_dispatch' && inputs.katalon_timeout_minutes || vars.KATALON_TIMEOUT_MINUTES || '90' }}
+      KATALON_ADDITIONAL_ARGS: ${{ github.event_name == 'workflow_dispatch' && inputs.additional_args || vars.KATALON_ADDITIONAL_ARGS || '' }}
+      KATALON_REPORT_ROOT: Reports
+      SMTP_SECURE: ${{ vars.SMTP_SECURE || 'true' }}
+      SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT }}
+      SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      EMAIL_TO: ${{ secrets.EMAIL_TO || 'Bhavya.Bonthu@centaurihs.com,shashidharreddy.pedd@centaurihs.com' }}
+      EMAIL_FROM: ${{ secrets.EMAIL_FROM || 'shashidharreddy.pedd@centaurihs.com' }}
+      EMAIL_CC: ${{ secrets.EMAIL_CC }}
+      EMAIL_BCC: ${{ secrets.EMAIL_BCC }}
+ 
+    steps:
+      - name: Clean workspace before checkout
+        shell: pwsh
+        run: |
+          $workspace = $env:GITHUB_WORKSPACE
+ 
+          if (-not (Test-Path -LiteralPath $workspace)) {
+            New-Item -ItemType Directory -Path $workspace -Force | Out-Null
+          }
+ 
+          Get-ChildItem -LiteralPath $workspace -Force -ErrorAction SilentlyContinue |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+ 
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          clean: true
+          fetch-depth: 1
+ 
+      - name: Resolve Katalon paths
+        id: resolve_katalon_paths
+        shell: pwsh
+        run: |
+          function Resolve-WorkflowPath([string]$pathValue) {
+            if ([string]::IsNullOrWhiteSpace($pathValue)) {
+              return ''
+            }
+ 
+            $candidate = $pathValue.Trim()
+            if ([System.IO.Path]::IsPathRooted($candidate)) {
+              return [System.IO.Path]::GetFullPath($candidate)
+            }
+ 
+            return [System.IO.Path]::GetFullPath((Join-Path $env:GITHUB_WORKSPACE $candidate))
+          }
+ 
+          $projectPath = Resolve-WorkflowPath $env:KATALON_PROJECT_PATH
+          $reportRoot = Resolve-WorkflowPath $env:KATALON_REPORT_ROOT
+ 
+          if (-not (Test-Path -LiteralPath $projectPath)) {
+            throw "Resolved Katalon project file was not found: $projectPath"
+          }
+ 
+          New-Item -ItemType Directory -Path $reportRoot -Force | Out-Null
+ 
+          "project_path=$projectPath" >> $env:GITHUB_OUTPUT
+          "report_root=$reportRoot" >> $env:GITHUB_OUTPUT
+ 
+      - name: Restore Katalon cache
+        if: env.KATALON_CACHE_KRE == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.katalon
+          key: ${{ runner.os }}-katalon-kre-${{ env.KRE_VERSION }}
+ 
+      - name: Connectivity preflight
+        if: always() && env.KATALON_CONNECTIVITY_CHECK == 'true'
+        shell: pwsh
+        run: |
+          function Normalize-Target([string]$rawTarget) {
+            $trimmed = $rawTarget.Trim()
+            if ([string]::IsNullOrWhiteSpace($trimmed)) {
+              return $null
+            }
+ 
+            if ($trimmed -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://') {
+              $trimmed = "https://$trimmed"
+            }
+ 
+            return [Uri]$trimmed
+          }
+ 
+          $targets = $env:KATALON_CONNECTIVITY_HOSTS.Split(',') |
+            ForEach-Object { Normalize-Target $_ } |
+            Where-Object { $null -ne $_ }
+ 
+          if (-not $targets) {
+            "Connectivity check was enabled but no targets were configured." |
+              Add-Content -Path $env:GITHUB_STEP_SUMMARY
+ 
+            if ($env:KATALON_FAIL_ON_CONNECTIVITY_CHECK -eq 'true') {
+              throw 'Connectivity check is configured as blocking, but no connectivity hosts were provided.'
+            }
+ 
+            exit 0
+          }
+ 
+          $results = foreach ($target in $targets) {
+            $dnsResolved = $false
+            $tcpReachable = $false
+            $httpStatus = ''
+            $errorMessage = ''
+ 
+            try {
+              [System.Net.Dns]::GetHostAddresses($target.DnsSafeHost) | Out-Null
+              $dnsResolved = $true
+            } catch {
+              $errorMessage = $_.Exception.Message
+            }
+ 
+            try {
+              $tcpResult = Test-NetConnection -ComputerName $target.DnsSafeHost -Port 443 -WarningAction SilentlyContinue
+              $tcpReachable = [bool]$tcpResult.TcpTestSucceeded
+            } catch {
+              if (-not $errorMessage) {
+                $errorMessage = $_.Exception.Message
+              }
+            }
+ 
+            try {
+              $response = Invoke-WebRequest -Uri $target.AbsoluteUri -Method Head -MaximumRedirection 5 -TimeoutSec 30 -ErrorAction Stop
+              $httpStatus = [string]$response.StatusCode
+            } catch {
+              $webResponse = $_.Exception.Response
+              if ($webResponse -and $webResponse.StatusCode) {
+                $httpStatus = [string][int]$webResponse.StatusCode
+              } elseif (-not $errorMessage) {
+                $errorMessage = $_.Exception.Message
+              }
+            }
+ 
+            [PSCustomObject]@{
+              Target = $target.AbsoluteUri
+              DNS = if ($dnsResolved) { 'OK' } else { 'FAIL' }
+              TCP443 = if ($tcpReachable) { 'OK' } else { 'FAIL' }
+              HTTP = if ($httpStatus) { $httpStatus } else { 'N/A' }
+              Notes = if ($errorMessage) { $errorMessage } else { '' }
+            }
+          }
+ 
+          $blockingFailures = @($results | Where-Object { $_.DNS -ne 'OK' -or $_.TCP443 -ne 'OK' })
+ 
+          @"
+          ## Runner And Connectivity
+ 
+          | Field | Value |
+          | --- | --- |
+          | Runner name | $env:RUNNER_NAME |
+          | Runner OS | $env:RUNNER_OS |
+          | Browser | $env:KATALON_BROWSER |
+          | Connectivity check enabled | $env:KATALON_CONNECTIVITY_CHECK |
+          | Fail on connectivity issues | $env:KATALON_FAIL_ON_CONNECTIVITY_CHECK |
+ 
+          | Target | DNS | TCP 443 | HTTP | Notes |
+          | --- | --- | --- | --- | --- |
+          $(
+            ($results | ForEach-Object {
+              "| $($_.Target) | $($_.DNS) | $($_.TCP443) | $($_.HTTP) | $($_.Notes) |"
+            }) -join [Environment]::NewLine
+          )
+          "@ | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+ 
+          if ($blockingFailures.Count -gt 0 -and $env:KATALON_FAIL_ON_CONNECTIVITY_CHECK -eq 'true') {
+            $failedTargets = ($blockingFailures | Select-Object -ExpandProperty Target) -join ', '
+            throw "Connectivity preflight failed for: $failedTargets"
+          }
+ 
+      - name: Capture runner diagnostics before Katalon starts
+        if: always()
+        shell: pwsh
+        run: |
+          $artifactDir = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
+          $diagnosticsDir = Join-Path $artifactDir 'diagnostics'
+          $preflightPath = Join-Path $diagnosticsDir 'runner-preflight.txt'
+ 
+          function Get-BrowserVersion([string[]]$candidatePaths) {
+            foreach ($candidatePath in $candidatePaths) {
+              if (Test-Path -LiteralPath $candidatePath) {
+                $version = (Get-Item -LiteralPath $candidatePath).VersionInfo.ProductVersion
+                return "$candidatePath ($version)"
+              }
+            }
+ 
+            return 'Not found'
+          }
+ 
+          $javaVersion = try {
+            (& java -version) 2>&1 | Out-String
+          } catch {
+            $_.Exception.Message
+          }
+ 
+          $connectivityTargets = $env:KATALON_CONNECTIVITY_HOSTS.Split(',') |
+            ForEach-Object { $_.Trim() } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+ 
+          $connectivitySummary = if ($connectivityTargets) {
+            ($connectivityTargets | ForEach-Object { "- $_" }) -join [Environment]::NewLine
+          } else {
+            'No connectivity targets configured.'
+          }
+ 
+          New-Item -ItemType Directory -Path $diagnosticsDir -Force | Out-Null
+ 
+          @"
+          Runner name: $env:RUNNER_NAME
+          Runner OS: $env:RUNNER_OS
+          Runner temp: $env:RUNNER_TEMP
+          Workspace: $env:GITHUB_WORKSPACE
+          Browser requested: $env:KATALON_BROWSER
+          KRE version: $env:KRE_VERSION
+          Katalon timeout minutes: $env:KATALON_TIMEOUT_MINUTES
+ 
+          Chrome: $(Get-BrowserVersion @("${env:ProgramFiles}\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"))
+          Edge: $(Get-BrowserVersion @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "${env:ProgramFiles}\Microsoft\Edge\Application\msedge.exe"))
+          Firefox: $(Get-BrowserVersion @("${env:ProgramFiles}\Mozilla Firefox\firefox.exe", "${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe"))
+ 
+          Java version:
+          $javaVersion
+ 
+          Connectivity targets:
+          $connectivitySummary
+          "@ | Set-Content -LiteralPath $preflightPath
+ 
+      - name: Execute Katalon tests
+        id: run_katalon
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(env.KATALON_TIMEOUT_MINUTES) }}
+        uses: katalon-studio/katalon-studio-github-action@v4.0
+        with:
+          version: ${{ env.KRE_VERSION }}
+          projectPath: ${{ steps.resolve_katalon_paths.outputs.project_path }}
+          args: >-
+            -noSplash
+            -runMode=console
+            -retry=0
+            -statusDelay=15
+            -testSuitePath="${{ env.KATALON_TEST_SUITE_PATH }}"
+            -browserType="${{ env.KATALON_BROWSER }}"
+            -executionProfile="${{ env.KATALON_EXECUTION_PROFILE }}"
+            -apiKey=${{ secrets.KATALON_API_KEY }}
+            -reportFolder="${{ steps.resolve_katalon_paths.outputs.report_root }}"
+            -reportFileName="KatalonReport"
+            --config -webui.autoUpdateDrivers=true
+            ${{ env.KATALON_ADDITIONAL_ARGS }}
+ 
+      - name: Capture runner diagnostics after Katalon run
+        if: always()
+        shell: pwsh
+        run: |
+          $artifactDir = Join-Path $env:GITHUB_WORKSPACE 'artifacts'
+          $diagnosticsDir = Join-Path $artifactDir 'diagnostics'
+          $processSnapshotPath = Join-Path $diagnosticsDir 'process-snapshot.txt'
+          $filesystemSnapshotPath = Join-Path $diagnosticsDir 'filesystem-snapshot.txt'
+          $reportRoot = '${{ steps.resolve_katalon_paths.outputs.report_root }}'
+ 
+          New-Item -ItemType Directory -Path $diagnosticsDir -Force | Out-Null
+ 
+          $processNames = @(
+            'katalonc',
+            'katalon',
+            'java',
+            'chrome',
+            'chromedriver',
+            'msedge',
+            'msedgedriver',
+            'firefox',
+            'geckodriver'
+          )
+ 
+          $processSnapshot = Get-Process -ErrorAction SilentlyContinue |
+            Where-Object { $processNames -contains $_.ProcessName.ToLowerInvariant() } |
+            Sort-Object ProcessName, Id |
+            Select-Object ProcessName, Id, CPU, StartTime, Path
+ 
+          if ($processSnapshot) {
+            $processSnapshot | Format-Table -AutoSize | Out-String | Set-Content -LiteralPath $processSnapshotPath
+          } else {
+            'No matching Katalon, browser, or driver processes were still running after the Katalon step completed.' |
+              Set-Content -LiteralPath $processSnapshotPath
+          }
+ 
+          $reportListing = if (Test-Path -LiteralPath $reportRoot) {
+            Get-ChildItem -Path $reportRoot -Recurse -Force -ErrorAction SilentlyContinue |
+              Select-Object FullName, Length, LastWriteTime |
+              Format-Table -AutoSize |
+              Out-String
+          } else {
+            'Report directory was not found.'
+          }
+ 
+          $tempLogCandidates = @(
+            if (Test-Path -LiteralPath $reportRoot) {
+              Get-ChildItem -Path $reportRoot -Recurse -File -Filter *.log -ErrorAction SilentlyContinue
+            }
+            Get-ChildItem -Path $env:RUNNER_TEMP -Recurse -File -Filter execution0.log -ErrorAction SilentlyContinue
+            Get-ChildItem -Path $env:TEMP -Recurse -File -Filter execution0.log -ErrorAction SilentlyContinue
+          ) |
+            Sort-Object LastWriteTime -Descending
+ 
+          @"
+          Step outcome: ${{ steps.run_katalon.outcome }}
+          Report root: $reportRoot
+ 
+          Report directory snapshot:
+          $reportListing
+ 
+          Latest execution log candidates:
+          $(
+            if ($tempLogCandidates) {
+              ($tempLogCandidates | Select-Object -First 10 | ForEach-Object {
+                "- $($_.FullName) ($($_.LastWriteTime))"
+              }) -join [Environment]::NewLine
+            } else {
+              'No execution logs were found in the report or temp directories.'
+            }
+          )
+          "@ | Set-Content -LiteralPath $filesystemSnapshotPath
+ 
+          $logIndex = 1
+          foreach ($candidate in ($tempLogCandidates | Select-Object -First 5)) {
+            $destinationPath = Join-Path $diagnosticsDir ("execution-log-$logIndex.log")
+            Copy-Item -LiteralPath $candidate.FullName -Destination $destinationPath -Force
+            $logIndex++
+          }
+ 
+      - name: Package reports and build run summary
+        id: package_reports
+        if: always()
+        shell: pwsh
+        run: |
+          $status = '${{ steps.run_katalon.outcome }}'
+          $statusLabel = switch ($status) {
+            'success' { 'PASSED' }
+            'failure' { 'FAILED' }
+            'cancelled' { 'CANCELLED' }
+            default { $status.ToUpperInvariant() }
+          }
+ 
+          $workspace = $env:GITHUB_WORKSPACE
+          $artifactDir = Join-Path $workspace 'artifacts'
+          $reportRoot = '${{ steps.resolve_katalon_paths.outputs.report_root }}'
+          $zipPath = Join-Path $artifactDir 'katalon-report.zip'
+          $diagnosticsDir = Join-Path $artifactDir 'diagnostics'
+          $diagnosticsZipPath = Join-Path $artifactDir 'katalon-diagnostics.zip'
+          $summaryHtmlPath = Join-Path $artifactDir 'email-summary.html'
+          $executionLogCopyPath = Join-Path $artifactDir 'execution0.log'
+          $runUrl = "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          $reportNotice = 'Report archive created from the generated Katalon report folder.'
+          $reportHtml = Get-ChildItem -Path $reportRoot -Recurse -File -Filter *.html -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          $executionLog = @(
+            if (Test-Path -LiteralPath $reportRoot) {
+              Get-ChildItem -Path $reportRoot -Recurse -File -Filter execution0.log -ErrorAction SilentlyContinue
+            }
+            Get-ChildItem -Path $env:RUNNER_TEMP -Recurse -File -Filter execution0.log -ErrorAction SilentlyContinue
+            Get-ChildItem -Path $env:TEMP -Recurse -File -Filter execution0.log -ErrorAction SilentlyContinue
+          ) |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+ 
+          New-Item -ItemType Directory -Path $artifactDir -Force | Out-Null
+ 
+          if (Test-Path -LiteralPath $reportRoot) {
+            Compress-Archive -Path $reportRoot -DestinationPath $zipPath -Force
+          } else {
+            $reportNotice = 'No Katalon report folder was generated. A placeholder archive was created instead.'
+            $placeholder = Join-Path $artifactDir 'report-not-found.txt'
+            Set-Content -LiteralPath $placeholder -Value 'No Katalon report folder was found for this workflow run.'
+            Compress-Archive -Path $placeholder -DestinationPath $zipPath -Force
+          }
+ 
+          $diagnosticsNotice = if (Test-Path -LiteralPath $diagnosticsDir) {
+            Compress-Archive -Path $diagnosticsDir -DestinationPath $diagnosticsZipPath -Force
+            'Runner diagnostics were captured and packaged.'
+          } else {
+            'No additional runner diagnostics directory was found.'
+          }
+ 
+          $htmlReportNotice = if ($reportHtml) {
+            "Latest HTML report detected: $($reportHtml.Name)"
+          } else {
+            "No standalone HTML report was detected inside the report folder."
+          }
+ 
+          $executionLogNotice = if ($executionLog) {
+            Copy-Item -LiteralPath $executionLog.FullName -Destination $executionLogCopyPath -Force
+            "Latest execution log captured from: $($executionLog.FullName)"
+          } else {
+            "No execution0.log file was found under the report or runner temp directories."
+          }
+ 
+          $summaryHtml = @"
+<html>
+<body style="font-family:Segoe UI,Arial,sans-serif;color:#1f2937;">
+<h2 style="margin-bottom:8px;">Katalon Execution Summary</h2>
+<p style="font-size:16px;"><strong>Status:</strong> $statusLabel</p>
+<table style="border-collapse:collapse;">
+<tr><td style="padding:4px 12px 4px 0;"><strong>Repository</strong></td><td>${{ github.repository }}</td></tr>
+<tr><td style="padding:4px 12px 4px 0;"><strong>Branch</strong></td><td>${{ github.ref_name }}</td></tr>
+<tr><td style="padding:4px 12px 4px 0;"><strong>Triggered by</strong></td><td>${{ github.actor }}</td></tr>
+<tr><td style="padding:4px 12px 4px 0;"><strong>Browser</strong></td><td>$env:KATALON_BROWSER</td></tr>
+<tr><td style="padding:4px 12px 4px 0;"><strong>Execution profile</strong></td><td>$env:KATALON_EXECUTION_PROFILE</td></tr>
+<tr><td style="padding:4px 12px 4px 0;"><strong>Test suite path</strong></td><td>$env:KATALON_TEST_SUITE_PATH</td></tr>
+<tr><td style="padding:4px 12px 4px 0;"><strong>KRE version</strong></td><td>$env:KRE_VERSION</td></tr>
+<tr><td style="padding:4px 12px 4px 0;"><strong>Katalon timeout</strong></td><td>$env:KATALON_TIMEOUT_MINUTES minutes</td></tr>
+</table>
+<p>$reportNotice</p>
+<p>$diagnosticsNotice</p>
+<p>$htmlReportNotice</p>
+<p>$executionLogNotice</p>
+<p><a href="$runUrl">Open the GitHub Actions run</a></p>
+</body>
+</html>
+          "@
+ 
+          Set-Content -LiteralPath $summaryHtmlPath -Value $summaryHtml
+ 
+          @"
+          ## Katalon Execution Summary
+ 
+          | Field | Value |
+          | --- | --- |
+          | Status | $statusLabel |
+          | Browser | $env:KATALON_BROWSER |
+          | Execution profile | $env:KATALON_EXECUTION_PROFILE |
+          | Test suite path | $env:KATALON_TEST_SUITE_PATH |
+          | KRE version | $env:KRE_VERSION |
+          | Katalon timeout | $env:KATALON_TIMEOUT_MINUTES minutes |
+          | Workflow run | [Open run]($runUrl) |
+ 
+          $reportNotice
+          $diagnosticsNotice
+          $htmlReportNotice
+          $executionLogNotice
+          "@ | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+ 
+          if ($executionLog) {
+            @"
+            ### Latest execution0.log tail
+ 
+            ```
+            $(Get-Content -LiteralPath $executionLog.FullName -Tail 120 | Out-String)
+            ```
+            "@ | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+          }
+ 
+          "status_label=$statusLabel" >> $env:GITHUB_OUTPUT
+          "report_zip=artifacts/katalon-report.zip" >> $env:GITHUB_OUTPUT
+          if (Test-Path -LiteralPath $diagnosticsZipPath) {
+            "diagnostics_zip=artifacts/katalon-diagnostics.zip" >> $env:GITHUB_OUTPUT
+          }
+          "summary_html=file://artifacts/email-summary.html" >> $env:GITHUB_OUTPUT
+          $attachments = @('artifacts/katalon-report.zip', 'artifacts/email-summary.html')
+          if (Test-Path -LiteralPath $executionLogCopyPath) {
+            $attachments += 'artifacts/execution0.log'
+          }
+          if (Test-Path -LiteralPath $diagnosticsZipPath) {
+            $attachments += 'artifacts/katalon-diagnostics.zip'
+          }
+          "attachments=$($attachments -join ',')" >> $env:GITHUB_OUTPUT
+ 
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: katalon-report-${{ github.run_number }}
+          path: ${{ steps.package_reports.outputs.report_zip }}
+          if-no-files-found: error
+          retention-days: 14
+ 
+      - name: Upload diagnostics artifact
+        if: always() && steps.package_reports.outputs.diagnostics_zip != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: katalon-diagnostics-${{ github.run_number }}
+          path: ${{ steps.package_reports.outputs.diagnostics_zip }}
+          if-no-files-found: error
+          retention-days: 14
+ 
+      - name: Send email notification
+        if: always() && env.SMTP_SERVER != '' && env.SMTP_PORT != '' && env.EMAIL_TO != '' && env.EMAIL_FROM != ''
+        uses: dawidd6/action-send-mail@v6
+        with:
+          server_address: ${{ env.SMTP_SERVER }}
+          server_port: ${{ env.SMTP_PORT }}
+          secure: ${{ fromJSON(env.SMTP_SECURE) }}
+          username: ${{ env.SMTP_USERNAME }}
+          password: ${{ env.SMTP_PASSWORD }}
+          subject: "[${{ steps.package_reports.outputs.status_label }}] Katalon results for ${{ github.repository }} (${{ github.ref_name }})"
+          to: ${{ env.EMAIL_TO }}
+          from: ${{ env.EMAIL_FROM }}
+          cc: ${{ env.EMAIL_CC }}
+          bcc: ${{ env.EMAIL_BCC }}
+          body: |
+            Katalon execution status: ${{ steps.package_reports.outputs.status_label }}
+            Repository: ${{ github.repository }}
+            Branch: ${{ github.ref_name }}
+            Triggered by: ${{ github.actor }}
+            Browser: ${{ env.KATALON_BROWSER }}
+            Execution profile: ${{ env.KATALON_EXECUTION_PROFILE }}
+            Test suite path: ${{ env.KATALON_TEST_SUITE_PATH }}
+            Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          html_body: ${{ steps.package_reports.outputs.summary_html }}
+          attachments: ${{ steps.package_reports.outputs.attachments }}
+ 
+      - name: Note skipped email delivery
+        if: always() && (env.SMTP_SERVER == '' || env.SMTP_PORT == '' || env.EMAIL_TO == '' || env.EMAIL_FROM == '')
+        shell: pwsh
+        run: |
+          "Email delivery was skipped because one or more SMTP/email secrets are not configured." |
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY
+ 
+      - name: Mark workflow as failed when Katalon execution fails
+        if: always() && steps.run_katalon.outcome != 'success'
+        shell: pwsh
+        run: |
+          Write-Error "Katalon test execution finished with status: ${{ steps.run_katalon.outcome }}"
